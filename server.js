@@ -155,6 +155,10 @@ wss.on('connection', (ws) => {
       broadcast(room, { type: 'snapshot', snapshot: msg.snapshot }, playerId);
     }
 
+    if (msg.type === 'event') {
+      broadcast(room, { type: 'event', event: msg.event, payload: msg.payload }, playerId);
+    }
+
     if (msg.type === 'chat') {
       broadcast(room, { type: 'chat', who: playerId, name: player.name, text: String(msg.text || '').slice(0, 200) }, playerId);
     }

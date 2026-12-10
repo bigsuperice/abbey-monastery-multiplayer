@@ -1628,6 +1628,7 @@ function handleNetMessage(msg){
   }
   if(msg.type === 'start'){ beginNetworkGame(msg.players); return; }
   if(msg.type === 'snapshot'){ applySnapshot(msg.snapshot); return; }
+  if(msg.type === 'event'){ applyNetEvent(msg.event, msg.payload); return; }
   if(msg.type === 'chat'){ pushMsg(msg.who, msg.text, msg.name); }
 }
 
@@ -1703,7 +1704,7 @@ function beginTurnTimer(){
   snapshotTimer = setInterval(()=>{
     const me = currentTurnPlayer();
     if(me && me.id === net.localId) broadcastSnapshot();
-  }, 1000);
+  }, 100);
 }
 function endTurn(){
   saveTurnPlayer();
@@ -1750,6 +1751,47 @@ function restoreSceneState(){
   $('#bossRanger').classList.toggle('revealed', bossRevealed);
   selectCaption();
 }
+function cls(el){ return el ? [...el.classList] : []; }
+function snapshotAudio(){
+  return {
+    bgmPaused: bgm.paused, bgmStopped, bgmMuted, bgmTime: bgm.currentTime || 0,
+    alarmPaused: alarmEl ? alarmEl.paused : true, alarmTime: alarmEl ? alarmEl.currentTime || 0 : 0,
+    rainOn: !!rainSrc, wheelOn: !!wheelSrc
+  };
+}
+function collectTransient(){
+  const sub = $('#sub');
+  const toast = $('#toast');
+  const plate = $('#plate');
+  return {
+    sub: sub.classList.contains('on') ? {text: sub.textContent, left: sub.style.left, top: sub.style.top, walk: sub.classList.contains('walk')} : null,
+    toast: toast.classList.contains('on') ? {text: toast.textContent} : null,
+    plateCls: cls(plate),
+    bossCls: cls($('#bossRanger')),
+    hotGirlCls: cls($('#hotGirl')),
+    backBtnCls: cls($('#backBtn')),
+    bkRuleCls: cls($('.bkRule')),
+    stageCls: cls($('.stage')),
+    battleInfoOpen: $('#battleInfo').classList.contains('on'),
+    battlePickOpen: $('#battlePick').classList.contains('on'),
+    deadOpen: $('#dead').classList.contains('on'),
+    battlePickBody: $('#battlePickList')?.innerHTML || '',
+    dmgOpen: $('#dmg').classList.contains('on'),
+    frameCls: cls(frame),
+    battleInfoTitle: $('#bTitle')?.textContent || '',
+    battleInfoBody: $('#bBody')?.innerHTML || '',
+    battleInfoBtns: $('#bBtns')?.innerHTML || '',
+    infoBody: $('#info')?.innerHTML || '',
+    closeBg: {paper: $('#sceneK').classList.contains('on'), door: $('#sceneKD').classList.contains('on')},
+    sceneViews: $$('img.scene').map(img=>({id:img.id, src:img.getAttribute('src'), opacity:img.style.opacity, display:img.style.display})),
+    noteLines, notePos, noteInstant, noteBodyHtml: $('#nBody')?.innerHTML || '',
+    cutWho: $('#cutWho')?.textContent || '',
+    introClear: $('#intro').classList.contains('clear'),
+    endImgReveal: $('#endImg').classList.contains('reveal'),
+    endTitleShow: $('#endTitle').classList.contains('show'),
+    audio: snapshotAudio()
+  };
+}
 function collectSnapshot(){
   const cp = turnPlayers[turnIndex];
   if(cp){ cp.hp = app.hp; cp.weapon = app.weapon; cp.bag = ITEMS.map(x=>({...x})); }
@@ -1759,18 +1801,100 @@ function collectSnapshot(){
     docs: (app.docs||[]).map(d=>({...d})),
     items: ITEMS.map(x=>({...x})),
     stage, transiting, objectiveText, girlTalked, carCutDone, endingArmed, endingActive,
-    bossMet, bossRevealed, battleActive, battlePhase, bossHp, playerAtb, bossAtb,
+    bossMet, bossRevealed, battleActive, battlePhase, battleBusy, bossHp, playerAtb, bossAtb,
     turnPlayers, turnIndex, turnTime, battleParticipant,
     pillTaken, screwTaken, gunTaken, boxOpen, gatePowerOff, elecOpen, brkMode,
     roomUnlocked, lockOn, lockDigits,
-    cutOn, cutIdx, cutTyping, curLine, cutLines: CUT_LINES,
+    cutOn, cutIdx, cutTyping, curLine, cutPos: curPos, cutLines: CUT_LINES,
     noteOn, noteIdx, noteCur, noteTitle:$('#nTitle')?.textContent||'', noteBody:$('#nBody')?.textContent||'',
     gainOpen, gainName:$('#gName')?.textContent||'', infoOpen:$('#info').classList.contains('on'), infoName:$('#iName')?.textContent||'',
-    introRunning, introStep, introText:$('#iText')?.textContent||'',
-    endStep, endBusy, endTyping, endText:$('#endText')?.textContent||''
+    introRunning, introStep, introTyping, introBusy, introText:$('#iText')?.textContent||'',
+    endStep, endBusy, endTyping, endText:$('#endText')?.textContent||'',
+    transient: collectTransient()
   };
 }
 function broadcastSnapshot(){ netSend({type:'snapshot', snapshot: collectSnapshot()}); }
+function emitEvent(event, payload){ netSend({type:'event', event, payload}); }
+function renderCutPrefix(){
+  const box = $('#cutText');
+  box.innerHTML = '';
+  const prefix = curLine.slice(0, Math.min(curPos, curLine.length));
+  [...prefix].forEach(ch=>{
+    const s = document.createElement('span');
+    s.className = 'ch';
+    s.textContent = ch;
+    box.appendChild(s);
+  });
+}
+function syncClasses(el, base, list){
+  if(!el) return;
+  const next = [base, ...(list||[]).filter(c=>c && c!==base)];
+  if(el.className !== next.join(' ')) el.className = next.join(' ');
+}
+function syncAudio(a){
+  if(!a) return;
+  if(a.bgmStopped){ bgmStopped = true; bgm.pause(); }
+  else if(!a.bgmMuted && bgm.paused){ bgmStopped = false; bgmTryPlay(); }
+  bgmMuted = !!a.bgmMuted;
+  if(Math.abs((bgm.currentTime||0)-a.bgmTime) > 1) bgm.currentTime = a.bgmTime || 0;
+  if(alarmEl){
+    if(!a.alarmPaused && alarmEl.paused){ alarmEl.currentTime = a.alarmTime || 0; alarmEl.play().catch(()=>{}); }
+    if(a.alarmPaused && !alarmEl.paused) alarmEl.pause();
+  }
+  if(a.rainOn && !rainSrc) startRain(0.06);
+  if(!a.rainOn && rainSrc) stopRain(0.2);
+  if(a.wheelOn && !wheelSrc) startWheel(0.045);
+  if(!a.wheelOn && wheelSrc) stopWheel(0.2);
+}
+function applyNetEvent(event, payload){
+  if(event === 'sub') showSub(payload.text, payload.kind, payload.x, payload.y);
+  if(event === 'toast') toast(payload.text);
+  if(event === 'audio') syncAudio(payload);
+}
+function applyTransient(t){
+  if(!t) return;
+  const sub = $('#sub');
+  if(t.sub){
+    sub.className = 'sub' + (t.sub.walk ? ' walk' : '');
+    sub.innerHTML = `<span>${t.sub.text}</span>`;
+    if(t.sub.left) sub.style.left = t.sub.left;
+    if(t.sub.top) sub.style.top = t.sub.top;
+    sub.classList.add('on');
+  } else { sub.classList.remove('on'); }
+  const toast = $('#toast');
+  if(t.toast){ toast.textContent = t.toast.text; toast.classList.add('on'); }
+  else { toast.classList.remove('on'); }
+  syncClasses($('#plate'), 'plate', t.plateCls);
+  syncClasses($('#bossRanger'), 'bossRanger', t.bossCls);
+  syncClasses($('#hotGirl'), 'hot girl', t.hotGirlCls);
+  syncClasses($('#backBtn'), 'backBtn', t.backBtnCls);
+  syncClasses($('.bkRule'), 'bkRule', t.bkRuleCls);
+  syncClasses($('.stage'), 'stage', t.stageCls);
+  $('#battleInfo').classList.toggle('on', !!t.battleInfoOpen);
+  $('#battlePick').classList.toggle('on', !!t.battlePickOpen);
+  $('#dead').classList.toggle('on', !!t.deadOpen);
+  $('#dmg').classList.toggle('on', !!t.dmgOpen);
+  syncClasses(frame, 'frame', t.frameCls);
+  if(t.battlePickBody) $('#battlePickList').innerHTML = t.battlePickBody;
+  if(t.battleInfoOpen){
+    $('#bTitle').textContent = t.battleInfoTitle || '';
+    $('#bBody').innerHTML = t.battleInfoBody || '';
+    $('#bBtns').innerHTML = t.battleInfoBtns || '';
+  }
+  $('#sceneK').classList.toggle('on', !!t.closeBg?.paper);
+  $('#sceneKD').classList.toggle('on', !!t.closeBg?.door);
+  (t.sceneViews||[]).forEach(v=>{
+    const img = document.getElementById(v.id);
+    if(!img) return;
+    img.setAttribute('src', v.src);
+    img.style.opacity = v.opacity;
+    img.style.display = v.display;
+  });
+  $('#intro').classList.toggle('clear', !!t.introClear);
+  $('#endImg').classList.toggle('reveal', !!t.endImgReveal);
+  $('#endTitle').classList.toggle('show', !!t.endTitleShow);
+  syncAudio(t.audio);
+}
 function applySnapshot(s){
   if(!s) return;
   Object.assign(app, JSON.parse(JSON.stringify(s.app || {})));
@@ -1784,7 +1908,7 @@ function applySnapshot(s){
   girlTalked = !!s.girlTalked; carCutDone = !!s.carCutDone;
   endingArmed = !!s.endingArmed; endingActive = !!s.endingActive;
   bossMet = !!s.bossMet; bossRevealed = !!s.bossRevealed;
-  battleActive = !!s.battleActive; battlePhase = s.battlePhase || 'fill';
+  battleActive = !!s.battleActive; battlePhase = s.battlePhase || 'fill'; battleBusy = !!s.battleBusy;
   bossHp = s.bossHp ?? bossMaxHp; playerAtb = s.playerAtb || 0; bossAtb = s.bossAtb || 0;
   turnPlayers = s.turnPlayers || []; turnIndex = s.turnIndex || 0; turnTime = s.turnTime || 60;
   battleParticipant = s.battleParticipant || null;
@@ -1792,10 +1916,11 @@ function applySnapshot(s){
   boxOpen = !!s.boxOpen; gatePowerOff = !!s.gatePowerOff; elecOpen = !!s.elecOpen;
   brkMode = s.brkMode || null; roomUnlocked = !!s.roomUnlocked;
   lockOn = !!s.lockOn; lockDigits = s.lockDigits || [0,0,0];
-  cutOn = !!s.cutOn; cutIdx = s.cutIdx || 0; cutTyping = !!s.cutTyping; curLine = s.curLine || '';
+  cutOn = !!s.cutOn; cutIdx = s.cutIdx || 0; cutTyping = !!s.cutTyping; curLine = s.curLine || ''; curPos = s.cutPos || 0;
   CUT_LINES = s.cutLines || CUT_INTRO;
   noteOn = !!s.noteOn; noteIdx = s.noteIdx || 0; noteCur = s.noteCur || '';
-  introRunning = !!s.introRunning; introStep = s.introStep || 0;
+  noteLines = s.transient?.noteLines || noteLines; notePos = s.transient?.notePos || 0; noteInstant = !!s.transient?.noteInstant;
+  introRunning = !!s.introRunning; introStep = s.introStep || 0; introTyping = !!s.introTyping; introBusy = !!s.introBusy;
   endStep = s.endStep || 0; endBusy = !!s.endBusy; endTyping = !!s.endTyping;
 
   loadTurnPlayer(); renderHP(); renderBag(); renderWeapon(); renderShare(); renderParty();
@@ -1805,26 +1930,32 @@ function applySnapshot(s){
   if(cutOn){
     const line = CUT_LINES[cutIdx] || {};
     $('#cut').classList.add('on');
-    $('#cutWho').textContent = line.who || '';
-    $('#cutWho').style.display = line.who ? '' : 'none';
-    $('#cutText').textContent = curLine;
+    $('#cutWho').textContent = line.who || s.transient?.cutWho || '';
+    $('#cutWho').style.display = (line.who || s.transient?.cutWho) ? '' : 'none';
+    renderCutPrefix();
     $('#cutNext').classList.toggle('show', !cutTyping);
   } else {
     $('#cut').classList.remove('on');
   }
   $('#note').classList.toggle('on', noteOn);
-  if(noteOn){ $('#nTitle').textContent = s.noteTitle || ''; $('#nBody').textContent = s.noteBody || ''; }
+  if(noteOn){
+    $('#nTitle').textContent = s.noteTitle || '';
+    if(s.transient?.noteBodyHtml != null) $('#nBody').innerHTML = s.transient.noteBodyHtml;
+    else $('#nBody').textContent = s.noteBody || '';
+  }
   gainOpen = !!s.gainOpen;
   $('#gain').classList.toggle('on', gainOpen);
   if(s.gainName) $('#gName').textContent = s.gainName;
   $('#info').classList.toggle('on', !!s.infoOpen);
   if(s.infoName) $('#iName').textContent = s.infoName;
+  if(s.transient?.infoBody) $('#info').innerHTML = s.transient.infoBody;
   $('#lock').classList.toggle('on', lockOn);
   lockDigits.forEach((d,i)=>{ const el=$('#wd'+i); if(el) el.textContent=d; });
   $('#intro').classList.toggle('on', introRunning);
   $('#iText').textContent = s.introText || '';
   $('#endFx').classList.toggle('on', endingActive);
   $('#endText').textContent = s.endText || '';
+  applyTransient(s.transient);
 
   updateTurnBar();
   syncLock();
@@ -2222,6 +2353,7 @@ const SUB_BY_STAGE = {
 };
 
 let subTimer;
+function maybeEmit(event, payload){ if(net.ws && net.localId && isActorLocal()) emitEvent(event, payload); }
 function showSub(text, kind, x, y){
   const el = $('#sub');
   el.className = 'sub';
@@ -2237,6 +2369,7 @@ function showSub(text, kind, x, y){
   el.classList.add('on');
   clearTimeout(subTimer);
   subTimer = setTimeout(()=>el.classList.remove('on'), 2600);
+  maybeEmit('sub', {text, kind, x, y});
 }
 
 /* 点画面其他位置：字幕在点击处浮现 */
@@ -3506,7 +3639,7 @@ function typeLine(line){
   $('#cutText').innerHTML = '';
   $('#cutNext').classList.remove('show');
   if(line.fx==='away') jogAway();
-  if(line.fx==='stopBgm'){ bgmStopped = true; bgm.pause(); }
+  if(line.fx==='stopBgm'){ bgmStopped = true; bgm.pause(); maybeEmit('audio', snapshotAudio()); }
   if(line.fx==='alarm') startAlarm();
   if(line.fx==='crash') playCrash();
   if(line.fx==='storm'){ startRain(0.075); startAlarm(); }
@@ -3656,6 +3789,7 @@ function startRain(vol){
   rainLfo = actx.createOscillator(); rainLfo.type = 'sine'; rainLfo.frequency.value = 0.09;
   const lg = actx.createGain(); lg.gain.value = (vol||0.055) * 0.22;
   rainLfo.connect(lg); lg.connect(rainGain.gain); rainLfo.start();
+  maybeEmit('audio', snapshotAudio());
 }
 function stopRain(fade){
   if(!rainSrc) return;
@@ -3667,6 +3801,7 @@ function stopRain(fade){
     g.gain.exponentialRampToValueAtTime(0.0001, t + f);
     setTimeout(()=>{ try{ s.stop(); }catch(e){} try{ l.stop(); }catch(e){} }, f*1000 + 150);
   }catch(e){}
+  maybeEmit('audio', snapshotAudio());
 }
 
 let wheelSrc = null, wheelGain = null, wheelLfo = null;
@@ -3693,6 +3828,7 @@ function startWheel(vol){
   const lg = actx.createGain(); lg.gain.value = v * 0.16;
   wheelLfo.connect(lg); lg.connect(wheelGain.gain);
   wheelLfo.start();
+  maybeEmit('audio', snapshotAudio());
 }
 function stopWheel(fade){
   if(!wheelSrc) return;
@@ -3705,6 +3841,7 @@ function stopWheel(fade){
     g.gain.exponentialRampToValueAtTime(0.0001, t + f);
     setTimeout(()=>{ try{ s.stop(); o.stop(); }catch(e){} }, f*1000 + 150);
   }catch(e){}
+  maybeEmit('audio', snapshotAudio());
 }
 
 /* 结局：车辆冲下山崖的撞击声 */
@@ -3744,10 +3881,12 @@ function startAlarm(){
   alarmEl.currentTime = 0;
   const p = alarmEl.play();
   if(p && p.catch) p.catch(()=>{});
+  maybeEmit('audio', snapshotAudio());
 }
 function stopAlarm(){
   if(!alarmEl) return;
   alarmEl.pause();
+  maybeEmit('audio', snapshotAudio());
 }
 
 /* 结局流程：黑场 → 车祸声 → 暴雨警报 → 图片渐显 → 序幕完（居中文字，点击推进） */
@@ -4173,6 +4312,7 @@ function toast(t){
   el.classList.add('on');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(()=>el.classList.remove('on'), 1800);
+  maybeEmit('toast', {text: t});
 }
 
 /* ================= 进入游戏 ================= */
