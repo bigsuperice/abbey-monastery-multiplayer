@@ -1582,6 +1582,8 @@ let turnTime = 60;
 let turnTimer = null;
 let snapshotTimer = null;
 let battleParticipant = null;
+let remoteControlled = false;
+let lastAppliedSig = '';
 
 function freshWeapon(){ return {name:'断刃', kind:'blade', dur:0, max:5}; }
 function wsUrl(){
@@ -1724,13 +1726,15 @@ $('#btnEndTurn').addEventListener('click', ()=>{
 function beginNetworkGame(roster){
   turnPlayers = roster.map(p=>({id:p.id, name:p.name, host:p.host, hp:5, weapon:freshWeapon(), bag:[]}));
   app.players = turnPlayers.length;
+  remoteControlled = !(roster[0]?.id === net.localId);
   resetGame();
   turnIndex = 0;
   loadTurnPlayer();
   beginTurnTimer();
   syncLock();
   go('vGame');
-  broadcastSnapshot();
+  if(!remoteControlled) runIntro();
+  if(!remoteControlled) broadcastSnapshot();
 }
 
 /* ================= 快照同步 ================= */
@@ -1817,8 +1821,9 @@ function broadcastSnapshot(){ netSend({type:'snapshot', snapshot: collectSnapsho
 function emitEvent(event, payload){ netSend({type:'event', event, payload}); }
 function renderCutPrefix(){
   const box = $('#cutText');
-  box.innerHTML = '';
   const prefix = curLine.slice(0, Math.min(curPos, curLine.length));
+  if(box.textContent === prefix) return;
+  box.innerHTML = '';
   [...prefix].forEach(ch=>{
     const s = document.createElement('span');
     s.className = 'ch';
@@ -1833,6 +1838,7 @@ function syncClasses(el, base, list){
 }
 function syncAudio(a){
   if(!a) return;
+  ensureAudio();
   if(a.bgmStopped){ bgmStopped = true; bgm.pause(); }
   else if(!a.bgmMuted && bgm.paused){ bgmStopped = false; bgmTryPlay(); }
   bgmMuted = !!a.bgmMuted;
@@ -1850,20 +1856,30 @@ function applyNetEvent(event, payload){
   if(event === 'sub') showSub(payload.text, payload.kind, payload.x, payload.y);
   if(event === 'toast') toast(payload.text);
   if(event === 'audio') syncAudio(payload);
+  if(event === 'typeTick'){ ensureAudio(); typeTick(!!payload?.punct); }
+  if(event === 'sound'){
+    ensureAudio();
+    const sounds = { punch:punchSound, gunshot:gunshotSound, scratch:scratchSound, crash:playCrash, zap:zapSound };
+    const fn = sounds[payload?.name];
+    if(fn) fn();
+  }
 }
 function applyTransient(t){
   if(!t) return;
   const sub = $('#sub');
   if(t.sub){
-    sub.className = 'sub' + (t.sub.walk ? ' walk' : '');
-    sub.innerHTML = `<span>${t.sub.text}</span>`;
+    const subCls = 'sub' + (t.sub.walk ? ' walk' : '');
+    if(sub.className !== subCls) sub.className = subCls;
+    if(sub.textContent !== t.sub.text) sub.innerHTML = `<span>${t.sub.text}</span>`;
     if(t.sub.left) sub.style.left = t.sub.left;
     if(t.sub.top) sub.style.top = t.sub.top;
     sub.classList.add('on');
   } else { sub.classList.remove('on'); }
   const toast = $('#toast');
-  if(t.toast){ toast.textContent = t.toast.text; toast.classList.add('on'); }
-  else { toast.classList.remove('on'); }
+  if(t.toast){
+    if(toast.textContent !== t.toast.text) toast.textContent = t.toast.text;
+    toast.classList.add('on');
+  } else { toast.classList.remove('on'); }
   syncClasses($('#plate'), 'plate', t.plateCls);
   syncClasses($('#bossRanger'), 'bossRanger', t.bossCls);
   syncClasses($('#hotGirl'), 'hot girl', t.hotGirlCls);
@@ -1875,20 +1891,21 @@ function applyTransient(t){
   $('#dead').classList.toggle('on', !!t.deadOpen);
   $('#dmg').classList.toggle('on', !!t.dmgOpen);
   syncClasses(frame, 'frame', t.frameCls);
-  if(t.battlePickBody) $('#battlePickList').innerHTML = t.battlePickBody;
+  if(t.battlePickBody && $('#battlePickList').innerHTML !== t.battlePickBody) $('#battlePickList').innerHTML = t.battlePickBody;
   if(t.battleInfoOpen){
-    $('#bTitle').textContent = t.battleInfoTitle || '';
-    $('#bBody').innerHTML = t.battleInfoBody || '';
-    $('#bBtns').innerHTML = t.battleInfoBtns || '';
+    const bTitle = $('#bTitle'), bBody = $('#bBody'), bBtns = $('#bBtns');
+    if(bTitle.textContent !== (t.battleInfoTitle || '')) bTitle.textContent = t.battleInfoTitle || '';
+    if(bBody.innerHTML !== (t.battleInfoBody || '')) bBody.innerHTML = t.battleInfoBody || '';
+    if(bBtns.innerHTML !== (t.battleInfoBtns || '')) bBtns.innerHTML = t.battleInfoBtns || '';
   }
   $('#sceneK').classList.toggle('on', !!t.closeBg?.paper);
   $('#sceneKD').classList.toggle('on', !!t.closeBg?.door);
   (t.sceneViews||[]).forEach(v=>{
     const img = document.getElementById(v.id);
     if(!img) return;
-    img.setAttribute('src', v.src);
-    img.style.opacity = v.opacity;
-    img.style.display = v.display;
+    if(img.getAttribute('src') !== v.src) img.setAttribute('src', v.src);
+    if(img.style.opacity !== v.opacity) img.style.opacity = v.opacity;
+    if(img.style.display !== v.display) img.style.display = v.display;
   });
   $('#intro').classList.toggle('clear', !!t.introClear);
   $('#endImg').classList.toggle('reveal', !!t.endImgReveal);
@@ -1897,6 +1914,9 @@ function applyTransient(t){
 }
 function applySnapshot(s){
   if(!s) return;
+  const sig = JSON.stringify({...s, turnTime:0, transient: s.transient});
+  if(sig === lastAppliedSig){ updateTurnBar(); return; }
+  lastAppliedSig = sig;
   Object.assign(app, JSON.parse(JSON.stringify(s.app || {})));
   app.msgs = s.messages || app.msgs || [];
   app.docs = s.docs || app.docs || [];
@@ -1929,9 +1949,11 @@ function applySnapshot(s){
 
   if(cutOn){
     const line = CUT_LINES[cutIdx] || {};
+    const cutWho = $('#cutWho');
     $('#cut').classList.add('on');
-    $('#cutWho').textContent = line.who || s.transient?.cutWho || '';
-    $('#cutWho').style.display = (line.who || s.transient?.cutWho) ? '' : 'none';
+    const whoName = line.who || s.transient?.cutWho || '';
+    if(cutWho.textContent !== whoName) cutWho.textContent = whoName;
+    cutWho.style.display = whoName ? '' : 'none';
     renderCutPrefix();
     $('#cutNext').classList.toggle('show', !cutTyping);
   } else {
@@ -1939,22 +1961,25 @@ function applySnapshot(s){
   }
   $('#note').classList.toggle('on', noteOn);
   if(noteOn){
-    $('#nTitle').textContent = s.noteTitle || '';
-    if(s.transient?.noteBodyHtml != null) $('#nBody').innerHTML = s.transient.noteBodyHtml;
-    else $('#nBody').textContent = s.noteBody || '';
+    const nTitle = $('#nTitle'), nBody = $('#nBody');
+    if(nTitle.textContent !== (s.noteTitle || '')) nTitle.textContent = s.noteTitle || '';
+    if(s.transient?.noteBodyHtml != null && nBody.innerHTML !== s.transient.noteBodyHtml) nBody.innerHTML = s.transient.noteBodyHtml;
+    else if(nBody.textContent !== (s.noteBody || '')) nBody.textContent = s.noteBody || '';
   }
   gainOpen = !!s.gainOpen;
   $('#gain').classList.toggle('on', gainOpen);
   if(s.gainName) $('#gName').textContent = s.gainName;
   $('#info').classList.toggle('on', !!s.infoOpen);
   if(s.infoName) $('#iName').textContent = s.infoName;
-  if(s.transient?.infoBody) $('#info').innerHTML = s.transient.infoBody;
+  if(s.transient?.infoBody && $('#info').innerHTML !== s.transient.infoBody) $('#info').innerHTML = s.transient.infoBody;
   $('#lock').classList.toggle('on', lockOn);
   lockDigits.forEach((d,i)=>{ const el=$('#wd'+i); if(el) el.textContent=d; });
   $('#intro').classList.toggle('on', introRunning);
-  $('#iText').textContent = s.introText || '';
+  const iText = $('#iText');
+  if(iText.textContent !== (s.introText || '')) iText.textContent = s.introText || '';
   $('#endFx').classList.toggle('on', endingActive);
-  $('#endText').textContent = s.endText || '';
+  const endText = $('#endText');
+  if(endText.textContent !== (s.endText || '')) endText.textContent = s.endText || '';
   applyTransient(s.transient);
 
   updateTurnBar();
@@ -3291,6 +3316,7 @@ function punchSound(){
   ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
   src.connect(bp); bp.connect(ng); ng.connect(sfxBus);
   src.start(t); src.stop(t + 0.1);
+  maybeEmit('sound', {name:'punch'});
 }
 /* 枪械：低频爆响 + 高频裂音 */
 function gunshotSound(){
@@ -3320,6 +3346,7 @@ function gunshotSound(){
   cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
   crack.connect(hp); hp.connect(cg); cg.connect(sfxBus);
   crack.start(t); crack.stop(t + 0.06);
+  maybeEmit('sound', {name:'gunshot'});
 }
 /* 爪子划伤：三段粗粝刮擦 */
 function scratchSound(){
@@ -3336,6 +3363,7 @@ function scratchSound(){
     src.connect(bp); bp.connect(g); g.connect(sfxBus);
     src.start(t + d); src.stop(t + d + 0.09);
   });
+  maybeEmit('sound', {name:'scratch'});
 }
 
 /* 草地脚步：踩草的沙沙声（噪声经带通 + 慢起包络） */
@@ -3616,6 +3644,7 @@ function startCut(lines, onEnd){
   CUT_LINES = lines && lines.length ? lines : CUT_INTRO;
   cutEndCb = typeof onEnd === 'function' ? onEnd : null;
   cutOn = true; cutIdx = 0;
+  if(remoteControlled) return;
   /* 剧情期间：返回按钮彻底隐藏、不响应点击 */
   const bb = $('#backBtn');
   bb.classList.add('lock');
@@ -3659,6 +3688,7 @@ function stepChar(){
   $('#cutText').appendChild(s);
   const punct = /[，。？！…、；]/.test(ch);
   typeTick(punct);
+  maybeEmit('typeTick', {punct});
   cutTimer = setTimeout(stepChar, punct ? 280 : 66);
 }
 function fillLine(){
@@ -3871,6 +3901,7 @@ function playCrash(){
   og.gain.exponentialRampToValueAtTime(0.0001, t + 0.8);
   o.connect(og); og.connect(sfxBus || actx.destination);
   o.start(t); o.stop(t + 0.85);
+  maybeEmit('sound', {name:'crash'});
 }
 
 /* 结局/小镇后段：循环播放防空警报音频 */
@@ -3960,6 +3991,7 @@ function typeCenter(box, str){
       box.appendChild(s);
       const punct = /[，。？！…、；]/.test(ch);
       typeTick(punct);
+      maybeEmit('typeTick', {punct});
       setTimeout(step, punct ? 300 : 82);
     })();
   });
@@ -4052,12 +4084,14 @@ async function advanceIntro(){
 }
 async function runIntro(){
   if(introRunning) return;
+  if(remoteControlled) return;
   introRunning = true;
   const intro = $('#intro');
   intro.classList.add('on');
   intro.classList.remove('clear');
   requestAnimationFrame(()=>requestAnimationFrame(()=>intro.classList.remove('boot')));
   hideObjective();
+  ensureAudio();
   startRain(0.05);
   startWheel(0.045);
   await showIntroStep(0);
@@ -4399,8 +4433,6 @@ function resetGame(){
   pushLog('你推开修道院的侧门，外面是一片没有月亮的黑林。');
   pushLog(`名册上出现了 ${app.players} 个新的名字，墨迹还没有干。`);
   pushLog('小径只有一条，一直往雾里去。');
-
-  setTimeout(runIntro, 0);
 }
 
 /* ================= 事件 ================= */
@@ -4411,6 +4443,7 @@ function startSolo(){
   loadTurnPlayer();
   beginTurnTimer();
   go('vGame');
+  runIntro();
 }
 function currentNick(){ return $('#nickInput').value.trim().slice(0,12); }
 function updateNickButtons(){
@@ -4479,7 +4512,7 @@ document.addEventListener('keydown', e=>{ if(e.key==='Escape'){ go('vTitle'); } 
 
 /* 便于预览：直接以 #room / #game 打开对应界面 */
 if(location.hash==='#room'){ go('vRoom'); }
-if(location.hash==='#game'){ resetGame(); go('vGame'); }
+if(location.hash==='#game'){ resetGame(); go('vGame'); runIntro(); }
 </script>
 </body>
 </html>
