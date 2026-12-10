@@ -1762,6 +1762,24 @@ function restoreSceneState(){
   $('#bossRanger').classList.toggle('show', bossMet);
   $('#bossRanger').classList.toggle('revealed', bossRevealed);
   selectCaption();
+  syncBackButtonForStage();
+}
+function syncBackButtonForStage(){
+  const bb = $('#backBtn');
+  const rule = $('.bkRule');
+  const backable = [1,2,3,4,5,6,7,8,9,10,11,12,13,14].includes(stage);
+  if(stage !== 5) signReturning = false;
+  bb.classList.toggle('on', backable);
+  if(rule) rule.classList.toggle('on', backable);
+  if(!cutOn && !battleActive){
+    bb.classList.remove('lock');
+    bb.disabled = false;
+    bb.removeAttribute('aria-disabled');
+  }
+  if(!cutOn){
+    $('#plate').classList.remove('cutscene');
+    $('#plate').parentElement.classList.remove('cutscene');
+  }
 }
 function cls(el){ return el ? [...el.classList] : []; }
 function snapshotAudio(){
@@ -2028,6 +2046,7 @@ function applySnapshot(s){
   const endText = $('#endText');
   if(endText.textContent !== (s.endText || '')) endText.textContent = s.endText || '';
   applyTransient(s.transient);
+  syncBackButtonForStage();
 
   updateTurnBar();
   syncLock();
@@ -2453,7 +2472,7 @@ function tell(x, y){
 }
 
 /* 道路尽头：向前走（同一张画面循环，第三次触发转场，不显示字幕） */
-let walking = false, steps = 0, stage = 0, transiting = false;
+let walking = false, steps = 0, stage = 0, transiting = false, signReturning = false;
 function walkForward(){
   if(walking || transiting || stage>0) return;
   walking = true;
@@ -2568,7 +2587,8 @@ function toSign(){
 
 /* 木牌特写 → 回到森林深处 */
 function backFromSign(){
-  if(transiting || stage !== 5 || cutOn) return;
+  if(signReturning || stage !== 5 || cutOn) return;
+  signReturning = true;
   transiting = true;
   grassStep(0.05, 0.09);
   transitionTo(()=>{
@@ -2577,7 +2597,7 @@ function backFromSign(){
     showBossLayer();
     setLoc('森林深处');
   });
-  setTimeout(()=>{ transiting = false; stage = 4; checkBossEncounter(); }, 1400);
+  setTimeout(()=>{ transiting = false; signReturning = false; stage = 4; checkBossEncounter(); }, 1400);
 }
 
 /* 森林深处：点土路最右侧深处 → 铁门 */
@@ -4424,7 +4444,7 @@ function resetGame(){
   app.docs = []; renderDocs();
   renderHP(); renderBag(); renderWeapon(); renderShare(); renderParty();
   selectCaption();
-  steps = 0; walking = false; stage = 0; transiting = false;
+  steps = 0; walking = false; stage = 0; transiting = false; signReturning = false;
   cutEndCb = null; CUT_LINES = CUT_INTRO; girlTalked = false; carCutDone = false;
   endingArmed = false; endingActive = false; stopAlarm();
   bossMet = false; bossRevealed = false;
