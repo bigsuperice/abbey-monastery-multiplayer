@@ -1799,8 +1799,10 @@ function collectTransient(){
 function collectSnapshot(){
   const cp = turnPlayers[turnIndex];
   if(cp){ cp.hp = app.hp; cp.weapon = app.weapon; cp.bag = ITEMS.map(x=>({...x})); }
+  const snapApp = JSON.parse(JSON.stringify(app));
+  delete snapApp.tab;
   return {
-    app: JSON.parse(JSON.stringify(app)),
+    app: snapApp,
     messages: app.msgs.map(m=>({...m})),
     docs: (app.docs||[]).map(d=>({...d})),
     items: ITEMS.map(x=>({...x})),
@@ -1917,7 +1919,10 @@ function applySnapshot(s){
   const sig = JSON.stringify({...s, turnTime:0, transient: s.transient});
   if(sig === lastAppliedSig){ updateTurnBar(); return; }
   lastAppliedSig = sig;
+  const keepTab = app.tab || 'talk';
   Object.assign(app, JSON.parse(JSON.stringify(s.app || {})));
+  app.tab = keepTab;
+  syncDockTabs();
   app.msgs = s.messages || app.msgs || [];
   app.docs = s.docs || app.docs || [];
   ITEMS.length = 0;
@@ -2335,12 +2340,15 @@ $('#logList').addEventListener('click', e=>{
   openNote(d.title, d.lines, true);
 });
 
+function syncDockTabs(){
+  $$('.dt').forEach(b=>b.classList.toggle('on', b.dataset.tab===app.tab));
+  $('#paneTalk').classList.toggle('on', app.tab==='talk');
+  $('#paneLog').classList.toggle('on', app.tab==='log');
+}
 $$('.dt').forEach(btn=>{
   btn.addEventListener('click', ()=>{
     app.tab = btn.dataset.tab;
-    $$('.dt').forEach(b=>b.classList.toggle('on', b===btn));
-    $('#paneTalk').classList.toggle('on', app.tab==='talk');
-    $('#paneLog').classList.toggle('on', app.tab==='log');
+    syncDockTabs();
     if(app.tab==='talk' || app.tab==='log') $('#unread').classList.remove('show');
   });
 });
