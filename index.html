@@ -1584,6 +1584,8 @@ let snapshotTimer = null;
 let battleParticipant = null;
 let remoteControlled = false;
 let lastAppliedSig = '';
+let snapSeq = 0;
+let lastAppliedSeq = -1;
 
 function freshWeapon(){ return {name:'断刃', kind:'blade', dur:0, max:5}; }
 function wsUrl(){
@@ -1599,6 +1601,9 @@ function isActorLocal(){
   if(!net.localId) return true;
   const cp = currentTurnPlayer();
   return !cp || cp.id === net.localId;
+}
+function syncRemoteControl(){
+  remoteControlled = !!net.localId && currentTurnPlayer()?.id !== net.localId;
 }
 function syncLock(){
   const locked = !!net.localId && !isActorLocal();
@@ -1628,9 +1633,10 @@ function handleNetMessage(msg){
     renderRoom();
     return;
   }
-  if(msg.type === 'start'){ beginNetworkGame(msg.players); return; }
+  if(msg.type === 'start'){ beginNetworkGame(msg.players); if(net.ws && !remoteControlled) netSend({type:'sync'}); return; }
+  if(msg.type === 'sync'){ if(isActorLocal()) broadcastSnapshot(); return; }
   if(msg.type === 'snapshot'){ applySnapshot(msg.snapshot); return; }
-  if(msg.type === 'event'){ applyNetEvent(msg.event, msg.payload); return; }
+  if(msg.type === 'event'){ ensureAudio(); applyNetEvent(msg.event, msg.payload); return; }
   if(msg.type === 'chat'){ pushMsg(msg.who, msg.text, msg.name); }
 }
 
@@ -1712,6 +1718,7 @@ function endTurn(){
   saveTurnPlayer();
   turnIndex = turnPlayers.length ? (turnIndex + 1) % turnPlayers.length : 0;
   loadTurnPlayer();
+  syncRemoteControl();
   beginTurnTimer();
   syncLock();
   broadcastSnapshot();
@@ -1726,7 +1733,7 @@ $('#btnEndTurn').addEventListener('click', ()=>{
 function beginNetworkGame(roster){
   turnPlayers = roster.map(p=>({id:p.id, name:p.name, host:p.host, hp:5, weapon:freshWeapon(), bag:[]}));
   app.players = turnPlayers.length;
-  remoteControlled = !(roster[0]?.id === net.localId);
+  syncRemoteControl();
   resetGame();
   turnIndex = 0;
   loadTurnPlayer();
@@ -1735,6 +1742,7 @@ function beginNetworkGame(roster){
   go('vGame');
   if(!remoteControlled) runIntro();
   if(!remoteControlled) broadcastSnapshot();
+  else setTimeout(()=>netSend({type:'sync'}), 120);
 }
 
 /* ================= 快照同步 ================= */
@@ -1790,7 +1798,10 @@ function collectTransient(){
     sceneViews: $$('img.scene').map(img=>({id:img.id, src:img.getAttribute('src'), opacity:img.style.opacity, display:img.style.display})),
     noteLines, notePos, noteInstant, noteBodyHtml: $('#nBody')?.innerHTML || '',
     cutWho: $('#cutWho')?.textContent || '',
+    introOn: $('#intro').classList.contains('on'),
     introClear: $('#intro').classList.contains('clear'),
+    introBoot: $('#intro').classList.contains('boot'),
+    introOut: $('#iText').classList.contains('out'),
     endImgReveal: $('#endImg').classList.contains('reveal'),
     endTitleShow: $('#endTitle').classList.contains('show'),
     audio: snapshotAudio()
@@ -1802,6 +1813,7 @@ function collectSnapshot(){
   const snapApp = JSON.parse(JSON.stringify(app));
   delete snapApp.tab;
   return {
+    seq: ++snapSeq,
     app: snapApp,
     messages: app.msgs.map(m=>({...m})),
     docs: (app.docs||[]).map(d=>({...d})),
@@ -1855,6 +1867,7 @@ function syncAudio(a){
   if(!a.wheelOn && wheelSrc) stopWheel(0.2);
 }
 function applyNetEvent(event, payload){
+  if(event === 'intro') applyIntroState(payload);
   if(event === 'sub') showSub(payload.text, payload.kind, payload.x, payload.y);
   if(event === 'toast') toast(payload.text);
   if(event === 'audio') syncAudio(payload);
@@ -1909,13 +1922,42 @@ function applyTransient(t){
     if(img.style.opacity !== v.opacity) img.style.opacity = v.opacity;
     if(img.style.display !== v.display) img.style.display = v.display;
   });
+  $('#intro').classList.toggle('on', !!t.introOn);
   $('#intro').classList.toggle('clear', !!t.introClear);
+  $('#intro').classList.toggle('boot', !!t.introBoot);
+  $('#iText').classList.toggle('out', !!t.introOut);
   $('#endImg').classList.toggle('reveal', !!t.endImgReveal);
   $('#endTitle').classList.toggle('show', !!t.endTitleShow);
   syncAudio(t.audio);
 }
+function introState(){
+  const intro = $('#intro'), iText = $('#iText');
+  return {
+    running: introRunning, step: introStep, busy: introBusy, typing: introTyping,
+    text: iText ? iText.textContent : '',
+    on: intro.classList.contains('on'),
+    clear: intro.classList.contains('clear'),
+    boot: intro.classList.contains('boot'),
+    out: iText.classList.contains('out')
+  };
+}
+function applyIntroState(s){
+  if(!s) return;
+  introRunning = !!s.running; introStep = s.step || 0; introBusy = !!s.busy; introTyping = !!s.typing;
+  const intro = $('#intro'), iText = $('#iText');
+  intro.classList.toggle('on', !!s.on);
+  intro.classList.toggle('clear', !!s.clear);
+  intro.classList.toggle('boot', !!s.boot);
+  iText.classList.toggle('out', !!s.out);
+  if(iText.textContent !== (s.text || '')) iText.textContent = s.text || '';
+}
+function emitIntroState(){ if(net.ws && net.localId && isActorLocal()) emitEvent('intro', introState()); }
 function applySnapshot(s){
   if(!s) return;
+  if(typeof s.seq === 'number'){
+    if(s.seq < lastAppliedSeq) return;
+    lastAppliedSeq = s.seq;
+  }
   const sig = JSON.stringify({...s, turnTime:0, transient: s.transient});
   if(sig === lastAppliedSig){ updateTurnBar(); return; }
   lastAppliedSig = sig;
@@ -1948,7 +1990,7 @@ function applySnapshot(s){
   introRunning = !!s.introRunning; introStep = s.introStep || 0; introTyping = !!s.introTyping; introBusy = !!s.introBusy;
   endStep = s.endStep || 0; endBusy = !!s.endBusy; endTyping = !!s.endTyping;
 
-  loadTurnPlayer(); renderHP(); renderBag(); renderWeapon(); renderShare(); renderParty();
+  loadTurnPlayer(); syncRemoteControl(); renderHP(); renderBag(); renderWeapon(); renderShare(); renderParty();
   restoreSceneState();
   renderMsgs(); renderDocs();
 
@@ -3981,7 +4023,7 @@ function finishEnding(){
 }
 $('#endFx').addEventListener('click', e=>{
   e.stopPropagation();
-  if(endingActive) advanceEnding();
+  if(endingActive && !remoteControlled) advanceEnding();
 });
 
 /* 开场打字：一个字一跳，与打字机音效同步 */
@@ -4000,6 +4042,7 @@ function typeCenter(box, str){
       const punct = /[，。？！…、；]/.test(ch);
       typeTick(punct);
       maybeEmit('typeTick', {punct});
+      if(box.id === 'iText') emitIntroState();
       setTimeout(step, punct ? 300 : 82);
     })();
   });
@@ -4067,6 +4110,7 @@ async function showIntroStep(i){
   introStep = i;
   const s = INTRO_SEQ[i];
   const intro = $('#intro');
+  if(isActorLocal()) emitIntroState();
   if(s.fx === 'clearCar') intro.classList.add('clear');
   if(s.fx === 'toForest'){
     stopWheel(1.6);
@@ -4075,6 +4119,7 @@ async function showIntroStep(i){
   introTyping = true;
   await typeCenter($('#iText'), s.text);
   introTyping = false;
+  if(isActorLocal()){ emitIntroState(); broadcastSnapshot(); }
   if(s.fx === 'toForest') stopRain(2.4);
 }
 async function advanceIntro(){
@@ -4082,6 +4127,7 @@ async function advanceIntro(){
   introBusy = true;
   if(introStep < INTRO_SEQ.length - 1){
     await clearCenter($('#iText'));
+    if(isActorLocal()){ emitIntroState(); broadcastSnapshot(); }
     await showIntroStep(introStep + 1);
   }else{
     $('#intro').classList.remove('on','clear');
@@ -4089,6 +4135,7 @@ async function advanceIntro(){
     introRunning = false;
   }
   introBusy = false;
+  if(isActorLocal()){ emitIntroState(); broadcastSnapshot(); }
 }
 async function runIntro(){
   if(introRunning) return;
@@ -4104,7 +4151,7 @@ async function runIntro(){
   startWheel(0.045);
   await showIntroStep(0);
 }
-$('#intro').addEventListener('click', ()=>{ if(introRunning) advanceIntro(); });
+$('#intro').addEventListener('click', ()=>{ if(introRunning && !remoteControlled) advanceIntro(); });
 
 $('#plate').addEventListener('click', e=>{
   // 用事件路径判断：道具栏重绘后 target 已脱离文档，closest 会失效
@@ -4391,7 +4438,9 @@ function resetGame(){
   $('#plate').classList.remove('battleZoom');
   bgmStopped = false; bgm.currentTime = 0; bgmTryPlay();
   endStep = 0; endBusy = false; endTyping = false;
-  introStep = 0; introBusy = false; introTyping = false;
+  introRunning = false; introStep = 0; introBusy = false; introTyping = false;
+  $('#iText').classList.remove('out');
+  $('#iText').innerHTML = '';
   $('#endFx').classList.remove('on');
   $('#endImg').classList.remove('reveal');
   $('#endTitle').classList.remove('show');
@@ -4491,7 +4540,9 @@ $('#btnEnter').addEventListener('click', ()=>{
   }
   if(!me.host || !allReady()) return;
   ensureAudio();
+  const roster = netRoom.players.map(p=>({id:p.id, name:p.name, host:!!p.host}));
   netSend({type:'start'});
+  beginNetworkGame(roster);
 });
 
 /* 预载场景图，避免换景时图片未加载出现白闪 / 贴图错误 */
@@ -4521,6 +4572,15 @@ document.addEventListener('keydown', e=>{ if(e.key==='Escape'){ go('vTitle'); } 
 /* 便于预览：直接以 #room / #game 打开对应界面 */
 if(location.hash==='#room'){ go('vRoom'); }
 if(location.hash==='#game'){ resetGame(); go('vGame'); runIntro(); }
+
+window.__abbey = {
+  get net(){ return net; },
+  get netRoom(){ return netRoom; },
+  get app(){ return app; },
+  get turnPlayers(){ return turnPlayers; },
+  get remoteControlled(){ return remoteControlled; },
+  introState
+};
 </script>
 </body>
 </html>
