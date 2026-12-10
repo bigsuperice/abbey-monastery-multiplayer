@@ -1,0 +1,13 @@
+{
+  "name": "abbey-multiplayer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "abbey-multiplayer-server": "file:../server",
+    "ws": "^8.23.1"
+  }
+}
